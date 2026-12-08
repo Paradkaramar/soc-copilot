@@ -5,8 +5,8 @@
 
 import express from "express";
 import cors from "cors";
+import fs from "fs";
 import path from "path";
-import { createServer as createViteServer } from "vite";
 import { config } from "./backend/config";
 import { logger } from "./backend/logger";
 import { apiRouter, rateLimiter } from "./backend/api";
@@ -51,8 +51,10 @@ async function startServer() {
   app.use("/api", rateLimiter, apiRouter);
 
   // Serve Frontend assets based on running environment
-  if (config.NODE_ENV !== "production") {
+  const isProduction = config.NODE_ENV === "production";
+  if (!isProduction) {
     logger.info("SERVER", "Mounting Vite Development Middleware");
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -61,9 +63,16 @@ async function startServer() {
   } else {
     logger.info("SERVER", "Mounting Production Static Assets serving layer");
     const distPath = path.resolve(appRoot, "dist");
+    const indexPath = path.join(distPath, "index.html");
+    if (!fs.existsSync(indexPath)) {
+      throw new Error(`Production frontend build not found at ${indexPath}. Run 'npm run build' first.`);
+    }
     app.use(express.static(distPath));
     app.get("*", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
+      if (req.path.startsWith("/api")) {
+        return res.status(404).json({ error: "API endpoint not found" });
+      }
+      res.sendFile(indexPath);
     });
   }
 

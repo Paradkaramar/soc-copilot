@@ -40,7 +40,9 @@ const getEnvNumber = (key: string, defaultValue: number): number => {
   return isNaN(parsed) ? defaultValue : parsed;
 };
 
-const nodeEnv = getEnv("NODE_ENV", "development");
+const rawNodeEnv = (process.env.NODE_ENV || "").trim().toLowerCase();
+const isRenderEnv = process.env.RENDER === "true" || Boolean(process.env.RENDER_EXTERNAL_HOSTNAME);
+const nodeEnv = rawNodeEnv || (isRenderEnv ? "production" : "development");
 const rawJwtSecret = process.env.JWT_SECRET?.trim();
 const INSECURE_DEFAULTS = new Set([
   "soc-copilot-fallback-super-secret-key-2026",
