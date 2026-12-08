@@ -1,0 +1,51 @@
+version: '3.8'
+
+services:
+  # Python FastAPI backend
+  backend:
+    build:
+      context: ../backend_python
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - NODE_ENV=production
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - DATABASE_URL=postgresql://soc_admin:soc_secure_pass@db:5432/soc_db
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - db
+      - redis
+
+  # React Frontend (served via production bundle)
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+    depends_on:
+      - backend
+
+  # Relational Database Target
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: soc_admin
+      POSTGRES_PASSWORD: soc_secure_pass
+      POSTGRES_DB: soc_db
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  # Fast cache & pub-sub for session deduplication
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+volumes:
+  pgdata:

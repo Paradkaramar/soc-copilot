@@ -1,0 +1,35 @@
+fastapi>=0.100.0
+uvicorn>=0.22.0
+langgraph>=0.0.10
+langchain-core>=0.1.0
+google-genai>=0.1.0
+pydantic>=2.0
+sqlalchemy>=2.0
+alembic>=1.11.0
+psycopg2-binary>=2.9.6
+redis>=4.6.0
+celery>=5.3.0
+python-jose[cryptography]>=3.3.0
+passlib[bcrypt]>=1.7.4
+python-dotenv>=1.0.0
+python-multipart>=0.0.9
+
+# Endpoint Agent / EDR
+# psutil: Process/network/system telemetry collection (process iteration, net_connections, system stats)
+psutil>=5.9.0
+# watchdog: Cross-platform file system change monitoring for download/creation/execution event capture
+watchdog>=4.0.0
+# yara-python: Signature-based malware detection engine (requires MSVC build tools on Windows)
+yara-python>=4.3.0
+# pywin32: Windows API bindings for registry, services, and native system integration
+pywin32>=306; platform_system == "Windows"
+# wmi: WMI (Windows Management Instrumentation) queries for USB devices, services, and system hardware telemetry
+wmi>=1.5.1; platform_system == "Windows"
+# httpx: Async HTTP client for threat intelligence API calls (VirusTotal, AbuseIPDB, etc.)
+httpx>=0.24.0
+# websockets: Secure WebSocket client for the endpoint agent <-> backend transport
+websockets>=12.0
+# loguru: Structured, human-friendly logging with rotation and colorized console output
+loguru>=0.7.0
+# rich: Rich terminal formatting for readable agent output, tables, and progress displays
+rich>=13.0.0

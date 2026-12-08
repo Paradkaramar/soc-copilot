@@ -1,0 +1,6 @@
+{
+  "name": "SOC Copilot",
+  "description": "AI-Powered Cyber Attack Investigation Assistant and Security Operations Center Copilot",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
