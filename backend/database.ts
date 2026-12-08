@@ -16,11 +16,15 @@ export interface DatabaseConfig {
   max: number;
   idleTimeoutMillis: number;
   connectionTimeoutMillis: number;
+  ssl?: boolean | { rejectUnauthorized: boolean };
 }
 
 function parseDatabaseUrl(url: string): DatabaseConfig {
   try {
     const parsed = new URL(url);
+    const sslMode = parsed.searchParams.get("sslmode");
+    const isRemote = parsed.hostname !== "localhost" && parsed.hostname !== "127.0.0.1" && parsed.hostname !== "postgres";
+    const useSsl = sslMode === "require" || sslMode === "verify-full" || (config.NODE_ENV === "production" && isRemote);
     return {
       host: parsed.hostname || "localhost",
       port: parseInt(parsed.port || "5432", 10),
@@ -29,7 +33,8 @@ function parseDatabaseUrl(url: string): DatabaseConfig {
       password: decodeURIComponent(parsed.password || ""),
       max: 20,
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 2000,
+      connectionTimeoutMillis: 5000,
+      ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
     };
   } catch {
     return {
@@ -40,7 +45,7 @@ function parseDatabaseUrl(url: string): DatabaseConfig {
       password: "soc_copilot_secure_2026",
       max: 20,
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 2000,
+      connectionTimeoutMillis: 5000,
     };
   }
 }
@@ -56,6 +61,7 @@ export const pool = new Pool({
   max: dbConfig.max,
   idleTimeoutMillis: dbConfig.idleTimeoutMillis,
   connectionTimeoutMillis: dbConfig.connectionTimeoutMillis,
+  ...(dbConfig.ssl ? { ssl: dbConfig.ssl } : {}),
 });
 
 pool.on("error", (err) => {
