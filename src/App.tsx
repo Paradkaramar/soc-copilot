@@ -62,8 +62,8 @@ export default function App() {
   const [token, setToken] = useState<string | null>(localStorage.getItem("soc_token"));
   const [user, setUser] = useState<any>(null);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [username, setUsername] = useState("admin");
-  const [password, setPassword] = useState("adminpassword");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [email, setEmail] = useState("");
   const [authError, setAuthError] = useState("");
 
@@ -138,6 +138,10 @@ Jul 19 08:51:15 web-svr sudo: root : TTY=pts/1 ; PWD=/root ; USER=root ; COMMAND
       const hData = await hRes.json();
       setHealth(hData);
 
+      if (!token) {
+        return;
+      }
+
       const iRes = await fetch("/api/incidents", { headers });
       const iData = await iRes.json();
       if (Array.isArray(iData)) {
@@ -171,23 +175,25 @@ Jul 19 08:51:15 web-svr sudo: root : TTY=pts/1 ; PWD=/root ; USER=root ; COMMAND
 
   // Load Graph Relationship Data & Chat when active incident shifts
   useEffect(() => {
-    if (activeIncidentId) {
+    if (activeIncidentId && token) {
+      const authHeaders = { "Authorization": `Bearer ${token}` };
       // Fetch Graph Node details
-      fetch(`/api/incidents/${activeIncidentId}/relationship-graph`)
-        .then((res) => res.json())
+      fetch(`/api/incidents/${activeIncidentId}/relationship-graph`, { headers: authHeaders })
+        .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
+          if (!data) return;
           setGraphData(data);
           if (data.nodes?.length > 0) setSelectedNode(data.nodes[0]);
         })
         .catch(console.error);
 
       // Fetch Chat thread
-      fetch(`/api/incidents/${activeIncidentId}/chat`)
-        .then((res) => res.json())
-        .then((data) => setChatHistory(data))
+      fetch(`/api/incidents/${activeIncidentId}/chat`, { headers: authHeaders })
+        .then((res) => (res.ok ? res.json() : []))
+        .then((data) => setChatHistory(Array.isArray(data) ? data : []))
         .catch(console.error);
     }
-  }, [activeIncidentId]);
+  }, [activeIncidentId, token]);
 
   // Scroll Chat to bottom
   useEffect(() => {
@@ -688,12 +694,12 @@ Jul 19 08:51:15 web-svr sudo: root : TTY=pts/1 ; PWD=/root ; USER=root ; COMMAND
             </button>
           </form>
 
-          {/* Sandbox assist message */}
+          {/* Security notice */}
           <div className="mt-6 p-3.5 bg-neutral-950 border border-neutral-850 rounded text-xs text-neutral-500 text-left font-mono">
             <div className="font-bold text-emerald-400 mb-1 flex items-center gap-1.5">
-              <Terminal className="w-3.5 h-3.5" /> SECURE SANDBOX ASSIST
+              <Terminal className="w-3.5 h-3.5" /> AUTHENTICATION REQUIRED
             </div>
-            <span>Preloaded credentials initialized. Press "Initialize Agent Portal" to access with <strong>admin / adminpassword</strong>.</span>
+            <span>Sign in with your analyst account or register new credentials below to access the SOC Copilot console.</span>
           </div>
 
           <div className="mt-6 text-center text-xs font-mono">
@@ -1038,14 +1044,27 @@ Jul 19 08:51:15 web-svr sudo: root : TTY=pts/1 ; PWD=/root ; USER=root ; COMMAND
 
                 {/* DOWNLOAD PDF REPORT BUTTON */}
                 <div className="flex justify-end border-t border-neutral-900 pt-3">
-                  <a 
-                    href={`/api/reports/${activeIncident.id}/download`}
-                    target="_blank"
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!token) return;
+                      const res = await fetch(`/api/reports/${activeIncident.id}/download`, {
+                        headers: { Authorization: `Bearer ${token}` },
+                      });
+                      if (!res.ok) return;
+                      const blob = await res.blob();
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `soc_copilot_report_${activeIncident.id}.html`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
                     className="px-4 py-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 hover:text-emerald-300 rounded-lg border border-emerald-500/30 hover:border-emerald-500/50 transition cursor-pointer flex items-center gap-2 text-xs font-mono font-bold shadow-lg shadow-emerald-500/5"
                     title="Download PDF Incident Report"
                   >
                     <Download className="w-4 h-4" /> DOWNLOAD PDF REPORT
-                  </a>
+                  </button>
                 </div>
               </div>
 

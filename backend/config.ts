@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import crypto from "crypto";
 import dotenv from "dotenv";
 import { logger } from "./logger";
 
@@ -13,7 +14,7 @@ export interface ServerConfig {
   PORT: number;
   HOST: string;
   NODE_ENV: string;
-GEMINI_API_KEY: string | undefined;
+  GEMINI_API_KEY: string | undefined;
   GROK_API_KEY: string;
   ALIENVAULT_OTX_API_KEY: string | undefined;
   ABUSEIPDB_API_KEY: string | undefined;
@@ -25,6 +26,7 @@ GEMINI_API_KEY: string | undefined;
   RATE_LIMIT_MAX: number;
   RATE_LIMIT_WINDOW_MS: number;
   DATABASE_URL: string | undefined;
+  ALLOWED_ORIGINS: string[];
 }
 
 const getEnv = (key: string, defaultValue: string): string => {
@@ -38,6 +40,35 @@ const getEnvNumber = (key: string, defaultValue: number): number => {
   return isNaN(parsed) ? defaultValue : parsed;
 };
 
+const nodeEnv = getEnv("NODE_ENV", "development");
+const rawJwtSecret = process.env.JWT_SECRET?.trim();
+const INSECURE_DEFAULTS = new Set([
+  "soc-copilot-fallback-super-secret-key-2026",
+  "soc-copilot-production-jwt-secret-2026",
+  "changeme",
+  "secret",
+]);
+
+if (nodeEnv === "production") {
+  if (!rawJwtSecret || rawJwtSecret.length < 32 || INSECURE_DEFAULTS.has(rawJwtSecret)) {
+    throw new Error(
+      "FATAL: JWT_SECRET must be set to a strong, unique secret (at least 32 characters) in production."
+    );
+  }
+}
+
+const resolvedJwtSecret =
+  rawJwtSecret && !INSECURE_DEFAULTS.has(rawJwtSecret)
+    ? rawJwtSecret
+    : crypto.randomBytes(32).toString("hex");
+
+if (!rawJwtSecret && nodeEnv !== "production") {
+  logger.warn(
+    "CONFIG",
+    "JWT_SECRET not set in development; generated an ephemeral session secret for this process."
+  );
+}
+
 // Validate critical variables
 if (!process.env.GEMINI_API_KEY) {
   logger.warn(
@@ -49,7 +80,7 @@ if (!process.env.GEMINI_API_KEY) {
 export const config: ServerConfig = {
   PORT: getEnvNumber("PORT", 3000),
   HOST: getEnv("HOST", "0.0.0.0"),
-  NODE_ENV: getEnv("NODE_ENV", "development"),
+  NODE_ENV: nodeEnv,
   GEMINI_API_KEY: process.env.GEMINI_API_KEY,
   GROK_API_KEY: process.env.GROK_API_KEY ?? "",
   ALIENVAULT_OTX_API_KEY: process.env.ALIENVAULT_OTX_API_KEY,
@@ -58,11 +89,14 @@ export const config: ServerConfig = {
   VIRUSTOTAL_API_KEY: process.env.VIRUSTOTAL_API_KEY,
   URLSCAN_API_KEY: process.env.URLSCAN_API_KEY,
   DATABASE_URL: process.env.DATABASE_URL,
-  // Provide secure fallback secrets for development, with a warning
-  JWT_SECRET: getEnv("JWT_SECRET", "soc-copilot-fallback-super-secret-key-2026"),
+  JWT_SECRET: resolvedJwtSecret,
   JWT_EXPIRES_IN: getEnv("JWT_EXPIRES_IN", "1h"),
   RATE_LIMIT_MAX: getEnvNumber("RATE_LIMIT_MAX", 500), // Max 500 requests per window
   RATE_LIMIT_WINDOW_MS: getEnvNumber("RATE_LIMIT_WINDOW_MS", 15 * 60 * 1000), // 15 mins
+  ALLOWED_ORIGINS: (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean),
 };
 
 logger.info("CONFIG", "Configuration loaded successfully", {

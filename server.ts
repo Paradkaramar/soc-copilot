@@ -15,11 +15,37 @@ const appRoot = process.cwd();
 
 async function startServer() {
   const app = express();
-  
-  // Standard full-stack request body parsing
-  app.use(express.json());
-  app.use(express.urlencoded({ extended: true }));
-  app.use(cors());
+  app.disable("x-powered-by");
+  app.set("trust proxy", 1);
+
+  // Baseline security headers
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    next();
+  });
+
+  // Standard full-stack request body parsing with safe size limits
+  app.use(express.json({ limit: "2mb" }));
+  app.use(express.urlencoded({ extended: true, limit: "2mb" }));
+
+  // Restrictive CORS: in production only allow configured ALLOWED_ORIGINS (same-origin requests don't need CORS)
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (!origin) return callback(null, true);
+        if (config.NODE_ENV !== "production") {
+          return callback(null, true);
+        }
+        if (config.ALLOWED_ORIGINS.includes(origin)) {
+          return callback(null, true);
+        }
+        return callback(new Error("CORS policy: origin not allowed"));
+      },
+      credentials: true,
+    })
+  );
 
   // Mount Secure API endpoints (with modular rate-limiting)
   app.use("/api", rateLimiter, apiRouter);

@@ -61,8 +61,8 @@ export default function App() {
   const [token, setToken] = useState<string | null>(localStorage.getItem("soc_token"));
   const [user, setUser] = useState<any>(null);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [username, setUsername] = useState("admin");
-  const [password, setPassword] = useState("adminpassword");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [email, setEmail] = useState("");
   const [authError, setAuthError] = useState("");
 
@@ -602,7 +602,7 @@ Jul 19 08:51:15 web-svr sudo: root : TTY=pts/1 ; PWD=/root ; USER=root ; COMMAND
             <div className="font-bold text-emerald-400 mb-1 flex items-center gap-1.5">
               <Terminal className="w-3.5 h-3.5" /> SECURE SANDBOX ASSIST
             </div>
-            <span>Preloaded credentials initialized. Press "Initialize Agent Portal" to access with <strong>admin / adminpassword</strong>.</span>
+            <span>Sign in with your analyst account or register new credentials below.</span>
           </div>
 
           <div className="mt-6 text-center text-xs font-mono">

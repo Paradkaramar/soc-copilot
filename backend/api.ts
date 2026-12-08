@@ -10,6 +10,7 @@ import { IncidentState, IOCEntry, MITREMapping, AttackStage } from "../agents/st
 import { queryAIEngine } from "./ai_engine";
 import { orchestrateThreatEnrichment } from "./threat_intel";
 import jwt from "jsonwebtoken";
+import bcrypt from "bcryptjs";
 import { pool, query as dbQuery, initDatabase } from "./database";
 
 export const apiRouter = Router();
@@ -29,18 +30,18 @@ if (USE_DATABASE) {
 
 // In-memory stores (used as fallback or primary if no DATABASE_URL)
 const incidentsStore: Map<string, IncidentState> = new Map();
-const usersStore: Map<string, any> = new Map();
+const usersStore: Map<string, { username: string; email: string; passwordHash: string; role: string; joinedAt: string }> = new Map();
 const logsStore: Map<string, any[]> = new Map();
 const chatHistoryStore: Map<string, any[]> = new Map();
 
-// Seed an Initial Admin User
-usersStore.set("admin", {
-  username: "admin",
-  email: "admin@soc-copilot.security",
-  password: "adminpassword", // In production we would hash with bcrypt, but this keeps development fast and zero-config
-  role: "Lead Security Analyst",
-  joinedAt: new Date().toISOString()
-});
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 // --- HELPER TO INITIALIZE AN EMPTY INCIDENT ---
 const createEmptyIncident = (id: string, title: string, rawLogs: string, autoMode?: boolean): IncidentState => ({
@@ -116,6 +117,32 @@ export function rateLimiter(req: Request, res: Response, next: NextFunction) {
     return res.status(429).json({
       error: "Too Many Requests",
       message: "Rate limit exceeded. Please try again later.",
+    });
+  }
+
+  next();
+}
+
+// Strict rate limiter for authentication endpoints (20 attempts per 15 min per IP)
+const authRequestCounts = new Map<string, { count: number; resetAt: number }>();
+export function authRateLimiter(req: Request, res: Response, next: NextFunction) {
+  const ip = req.ip || "unknown";
+  const now = Date.now();
+  const limitWindow = 15 * 60 * 1000;
+  const maxRequests = 20;
+
+  const rateData = authRequestCounts.get(ip);
+  if (!rateData || now > rateData.resetAt) {
+    authRequestCounts.set(ip, { count: 1, resetAt: now + limitWindow });
+    return next();
+  }
+
+  rateData.count += 1;
+  if (rateData.count > maxRequests) {
+    logger.security("AUTH_SECURITY", `Auth Rate Limit Exceeded for IP: ${ip}`, "AUDIT_AUTH_RATE_LIMIT", { ip });
+    return res.status(429).json({
+      error: "Too Many Requests",
+      message: "Too many authentication attempts. Please try again later.",
     });
   }
 
@@ -566,25 +593,47 @@ apiRouter.use((req: Request, res: Response, next: NextFunction) => {
 // --- API ENDPOINTS ---
 
 // 1. Authentication Endpoints
-apiRouter.post("/auth/register", (req: Request, res: Response) => {
-  const { username, email, password, role } = req.body;
-  if (!username || !email || !password) {
+apiRouter.post("/auth/register", authRateLimiter, async (req: Request, res: Response) => {
+  const rawUsername = typeof req.body?.username === "string" ? req.body.username.trim() : "";
+  const rawEmail = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+
+  if (!rawUsername || !rawEmail || !password) {
     return res.status(400).json({ error: "Missing registration fields (username, email, password)" });
   }
 
-  if (usersStore.has(username)) {
-    return res.status(400).json({ error: "Username already exists." });
+  if (!/^[a-zA-Z0-9_-]{3,32}$/.test(rawUsername)) {
+    return res.status(400).json({ error: "Username must be 3-32 characters (letters, numbers, _ or -)." });
   }
 
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) || rawEmail.length > 100) {
+    return res.status(400).json({ error: "Invalid email address." });
+  }
+
+  if (password.length < 8 || password.length > 128) {
+    return res.status(400).json({ error: "Password must be between 8 and 128 characters." });
+  }
+
+  const normalizedKey = rawUsername.toLowerCase();
+  for (const existing of usersStore.values()) {
+    if (existing.username.toLowerCase() === normalizedKey) {
+      return res.status(409).json({ error: "Username already exists." });
+    }
+    if (existing.email === rawEmail) {
+      return res.status(409).json({ error: "Email already registered." });
+    }
+  }
+
+  const passwordHash = await bcrypt.hash(password, 12);
   const newUser = {
-    username,
-    email,
-    role: role || "SOC Analyst Tier 1",
+    username: rawUsername,
+    email: rawEmail,
+    role: "SOC Analyst Tier 1",
     joinedAt: new Date().toISOString()
   };
 
-  usersStore.set(username, { ...newUser, password });
-  logger.info("AUTH_SECURITY", `Registered new user profile: ${username}`);
+  usersStore.set(rawUsername, { ...newUser, passwordHash });
+  logger.info("AUTH_SECURITY", `Registered new user profile: ${rawUsername}`);
   
   const token = jwt.sign(
     { username: newUser.username, role: newUser.role },
@@ -594,15 +643,21 @@ apiRouter.post("/auth/register", (req: Request, res: Response) => {
   res.status(201).json({ user: newUser, token });
 });
 
-apiRouter.post("/auth/login", (req: Request, res: Response) => {
-  const { username, password } = req.body;
+apiRouter.post("/auth/login", authRateLimiter, async (req: Request, res: Response) => {
+  const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
   if (!username || !password) {
     return res.status(400).json({ error: "Missing login parameters." });
   }
 
   const user = usersStore.get(username);
-  if (!user || user.password !== password) {
-    return res.status(401).json({ error: "Invalid username or password configuration." });
+  if (!user) {
+    return res.status(401).json({ error: "Invalid username or password." });
+  }
+
+  const passwordValid = await bcrypt.compare(password, user.passwordHash);
+  if (!passwordValid) {
+    return res.status(401).json({ error: "Invalid username or password." });
   }
 
   const token = jwt.sign(
@@ -647,12 +702,12 @@ apiRouter.get("/health", (req: Request, res: Response) => {
 });
 
 // 3. Get All Incidents
-apiRouter.get("/incidents", (req: Request, res: Response) => {
+apiRouter.get("/incidents", authenticateToken, (req: AuthenticatedRequest, res: Response) => {
   res.json(Array.from(incidentsStore.values()));
 });
 
 // 4. Get Incident by ID
-apiRouter.get("/incidents/:id", (req: Request, res: Response) => {
+apiRouter.get("/incidents/:id", authenticateToken, (req: AuthenticatedRequest, res: Response) => {
   const incident = incidentsStore.get(req.params.id);
   if (!incident) {
     return res.status(404).json({ error: "Incident record not found" });
@@ -661,16 +716,21 @@ apiRouter.get("/incidents/:id", (req: Request, res: Response) => {
 });
 
 // 5. Get Detailed Parsed Log Events for Incident
-apiRouter.get("/incidents/:id/logs", (req: Request, res: Response) => {
+apiRouter.get("/incidents/:id/logs", authenticateToken, (req: AuthenticatedRequest, res: Response) => {
   const logs = logsStore.get(req.params.id) || [];
   res.json(logs);
 });
 
 // 6. Log Upload & Parsing Engine (Create New Incident)
-apiRouter.post("/incidents", async (req: Request, res: Response) => {
-  const { title, rawLogs, autoMode } = req.body;
-  if (!title || !rawLogs) {
+apiRouter.post("/incidents", authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+  const title = typeof req.body?.title === "string" ? req.body.title.trim() : "";
+  const rawLogs = typeof req.body?.rawLogs === "string" ? req.body.rawLogs : "";
+  const autoMode = req.body?.autoMode === true;
+  if (!title || !rawLogs.trim()) {
     return res.status(400).json({ error: "Missing title or raw logs to perform parsing." });
+  }
+  if (title.length > 200) {
+    return res.status(400).json({ error: "Incident title must be 200 characters or fewer." });
   }
 
   const id = `INC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -834,7 +894,7 @@ function buildLocalChatResponse(incident: IncidentState, message: string): strin
 }
 
 // 7. Execute Multi-Agent Graph Step
-apiRouter.post("/incidents/:id/step", async (req: Request, res: Response) => {
+apiRouter.post("/incidents/:id/step", authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   const incident = incidentsStore.get(req.params.id);
   if (!incident) {
     return res.status(404).json({ error: "Incident not found" });
@@ -853,7 +913,7 @@ apiRouter.post("/incidents/:id/step", async (req: Request, res: Response) => {
 });
 
 // 7b. Auto-Execute Full Multi-Agent Pipeline (Runs all 8 stages sequentially)
-apiRouter.post("/incidents/:id/auto-execute", async (req: Request, res: Response) => {
+apiRouter.post("/incidents/:id/auto-execute", authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   let incident = incidentsStore.get(req.params.id);
   if (!incident) {
     return res.status(404).json({ error: "Incident not found" });
@@ -903,14 +963,15 @@ apiRouter.post("/incidents/:id/auto-execute", async (req: Request, res: Response
 });
 
 // 8. Submit Human Approval Decision
-apiRouter.post("/incidents/:id/approve", (req: Request, res: Response) => {
+apiRouter.post("/incidents/:id/approve", authenticateToken, (req: AuthenticatedRequest, res: Response) => {
   const incident = incidentsStore.get(req.params.id);
   if (!incident) {
     return res.status(404).json({ error: "Incident not found" });
   }
 
-  const { action, approved, analyst } = req.body;
-  if (!action || approved === undefined || !analyst) {
+  const { action, approved } = req.body;
+  const analyst = req.user?.username;
+  if (!action || typeof approved !== "boolean" || !analyst) {
     return res.status(400).json({ error: "Missing analyst approval parameters." });
   }
 
@@ -932,15 +993,15 @@ apiRouter.post("/incidents/:id/approve", (req: Request, res: Response) => {
 });
 
 // 9. AI SOC RAG Chat Assistant
-apiRouter.post("/incidents/:id/chat", async (req: Request, res: Response) => {
+apiRouter.post("/incidents/:id/chat", authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
   const incident = incidentsStore.get(req.params.id);
   if (!incident) {
     return res.status(404).json({ error: "Incident not found" });
   }
 
-  const { message } = req.body;
-  if (!message) {
-    return res.status(400).json({ error: "Message content cannot be blank." });
+  const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+  if (!message || message.length > 4000) {
+    return res.status(400).json({ error: "Message must be a non-empty string under 4000 characters." });
   }
 
   // Retrieve thread history
@@ -985,13 +1046,13 @@ apiRouter.post("/incidents/:id/chat", async (req: Request, res: Response) => {
 });
 
 // Retrieve Chat History Thread
-apiRouter.get("/incidents/:id/chat", (req: Request, res: Response) => {
+apiRouter.get("/incidents/:id/chat", authenticateToken, (req: AuthenticatedRequest, res: Response) => {
   const history = chatHistoryStore.get(req.params.id) || [];
   res.json(history);
 });
 
 // 10. IOC Relationship Graph Generator Route
-apiRouter.get("/incidents/:id/relationship-graph", (req: Request, res: Response) => {
+apiRouter.get("/incidents/:id/relationship-graph", authenticateToken, (req: AuthenticatedRequest, res: Response) => {
   const incident = incidentsStore.get(req.params.id);
   if (!incident) {
     return res.status(404).json({ error: "Incident not found" });
@@ -1038,7 +1099,7 @@ apiRouter.get("/incidents/:id/relationship-graph", (req: Request, res: Response)
 });
 
 // 11. Downloadable Incident & Threat Intel PDF-ready Report
-apiRouter.get("/reports/:id/download", (req: Request, res: Response) => {
+apiRouter.get("/reports/:id/download", authenticateToken, (req: AuthenticatedRequest, res: Response) => {
   const incident = incidentsStore.get(req.params.id);
   if (!incident) {
     return res.status(404).json({ error: "Incident not found" });
@@ -1049,7 +1110,7 @@ apiRouter.get("/reports/:id/download", (req: Request, res: Response) => {
   <!DOCTYPE html>
   <html>
   <head>
-    <title>SOC COPILOT DETAILED REPORT: ${incident.id}</title>
+    <title>SOC COPILOT DETAILED REPORT: ${escapeHtml(incident.id)}</title>
     <style>
       body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #f3f4f6; color: #111827; margin: 0; padding: 40px; }
       .report-container { max-width: 900px; margin: 0 auto; background-color: #ffffff; padding: 50px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.05), 0 1px 3px rgba(0,0,0,0.1); border-top: 6px solid #10b981; }
@@ -1080,7 +1141,7 @@ apiRouter.get("/reports/:id/download", (req: Request, res: Response) => {
       <div class="metadata-grid">
         <div class="metadata-item">
           <div class="metadata-label">INCIDENT ID</div>
-          <div class="metadata-value">${incident.id}</div>
+          <div class="metadata-value">${escapeHtml(incident.id)}</div>
         </div>
         <div class="metadata-item">
           <div class="metadata-label">CLASSIFICATION</div>
@@ -1088,17 +1149,17 @@ apiRouter.get("/reports/:id/download", (req: Request, res: Response) => {
         </div>
         <div class="metadata-item">
           <div class="metadata-label">AGGREGATE RISK SCORE</div>
-          <div class="metadata-value" style="color: #ef4444; font-size: 18px;">${incident.riskScore}/100</div>
+          <div class="metadata-value" style="color: #ef4444; font-size: 18px;">${escapeHtml(incident.riskScore)}/100</div>
         </div>
         <div class="metadata-item">
           <div class="metadata-label">SEVERITY LEVEL</div>
-          <div class="metadata-value"><span class="badge badge-critical">${incident.triageDetails?.severity || "HIGH"}</span></div>
+          <div class="metadata-value"><span class="badge badge-critical">${escapeHtml(incident.triageDetails?.severity || "HIGH")}</span></div>
         </div>
       </div>
 
       <div class="section-title">1. Executive Summary</div>
       <p>
-        On <strong>${new Date().toISOString().slice(0, 10)}</strong>, the artificial intelligence multi-agent framework identified active cyber attacks targeting local production assets. The security alert title has been recorded as <strong>"${incident.title}"</strong>. The investigation indicates multiple malicious indicators (IOCs) carrying high reputation alert matches. This report outlines timeline indicators, threat context, and remediation guidelines.
+        On <strong>${new Date().toISOString().slice(0, 10)}</strong>, the artificial intelligence multi-agent framework identified active cyber attacks targeting local production assets. The security alert title has been recorded as <strong>"${escapeHtml(incident.title)}"</strong>. The investigation indicates multiple malicious indicators (IOCs) carrying high reputation alert matches. This report outlines timeline indicators, threat context, and remediation guidelines.
       </p>
 
       <div class="section-title">2. Threat Intelligence Indicators (IOCs)</div>
@@ -1115,11 +1176,11 @@ apiRouter.get("/reports/:id/download", (req: Request, res: Response) => {
         <tbody>
           ${incident.iocs.map((ioc) => `
             <tr>
-              <td><strong>${ioc.type}</strong></td>
-              <td><code>${ioc.value}</code></td>
-              <td>${ioc.source}</td>
-              <td><span class="badge badge-${ioc.reputation ?? "unknown"}">${(ioc.reputation ?? "unknown").toUpperCase()}</span></td>
-              <td>${ioc.findings}</td>
+              <td><strong>${escapeHtml(ioc.type)}</strong></td>
+              <td><code>${escapeHtml(ioc.value)}</code></td>
+              <td>${escapeHtml(ioc.source)}</td>
+              <td><span class="badge badge-${escapeHtml(ioc.reputation ?? "unknown")}">${escapeHtml((ioc.reputation ?? "unknown").toUpperCase())}</span></td>
+              <td>${escapeHtml(ioc.findings)}</td>
             </tr>
           `).join("")}
         </tbody>
@@ -1138,10 +1199,10 @@ apiRouter.get("/reports/:id/download", (req: Request, res: Response) => {
         <tbody>
           ${(Array.isArray(incident.mitreMappings) ? incident.mitreMappings : []).map((m) => `
             <tr>
-              <td><strong>${m.tactic}</strong></td>
-              <td><code>${m.technique}</code></td>
-              <td>${m.evidence}</td>
-              <td>${m.confidence}%</td>
+              <td><strong>${escapeHtml(m.tactic)}</strong></td>
+              <td><code>${escapeHtml(m.technique)}</code></td>
+              <td>${escapeHtml(m.evidence)}</td>
+              <td>${escapeHtml(m.confidence)}%</td>
             </tr>
           `).join("")}
         </tbody>
@@ -1161,11 +1222,11 @@ apiRouter.get("/reports/:id/download", (req: Request, res: Response) => {
         <tbody>
           ${incident.timeline.map((evt) => `
             <tr>
-              <td><code>${evt.timestamp}</code></td>
-              <td>${evt.event}</td>
-              <td><strong>${evt.severity}</strong></td>
-              <td><code>${evt.source}</code></td>
-              <td>${evt.details}</td>
+              <td><code>${escapeHtml(evt.timestamp)}</code></td>
+              <td>${escapeHtml(evt.event)}</td>
+              <td><strong>${escapeHtml(evt.severity)}</strong></td>
+              <td><code>${escapeHtml(evt.source)}</code></td>
+              <td>${escapeHtml(evt.details)}</td>
             </tr>
           `).join("")}
         </tbody>
